@@ -1,5 +1,6 @@
 
 const express = require("express");
+const teacherReply = require("./teacher");
 
 const app = express();
 
@@ -7,12 +8,10 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 
-// Página de funcionamento
 app.get("/", (req, res) => {
   res.send("Mod(IA) - WhatsApp English Academy is running!");
 });
 
-// Verificação do servidor
 app.get("/health", (req, res) => {
   res.json({
     status: "online",
@@ -20,27 +19,22 @@ app.get("/health", (req, res) => {
   });
 });
 
-// Preparação para receber mensagens do WhatsApp
-app.get("/webhook", (req, res) => {
-  const mode = req.query["hub.mode"];
-  const token = req.query["hub.verify_token"];
-  const challenge = req.query["hub.challenge"];
+// Testar o professor
+app.post("/chat", (req, res) => {
+  const message = req.body.message;
 
-  if (
-    mode === "subscribe" &&
-    token === process.env.WHATSAPP_VERIFY_TOKEN
-  ) {
-    return res.status(200).send(challenge);
+  if (!message || typeof message !== "string") {
+    return res.status(400).json({
+      error: "Please send a message."
+    });
   }
 
-  res.sendStatus(403);
-});
+  const reply = teacherReply(message);
 
-// Receber notificações do WhatsApp
-app.post("/webhook", (req, res) => {
-  res.sendStatus(200);
+  res.json({ reply });
 });
 
 app.listen(PORT, () => {
   console.log(`Mod(IA) running on port ${PORT}`);
 });
+
