@@ -1,0 +1,13 @@
+
+{
+  "name": "modia-english-academy",
+  "version": "1.0.0",
+  "description": "Mod(IA) - WhatsApp English Academy",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
