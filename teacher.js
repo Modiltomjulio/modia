@@ -1,46 +1,75 @@
 
-const express = require("express");
+const SYSTEM_PROMPT = `
+You are Teacher, the educational intelligence of Mod(IA).
 
-const app = express();
+IDENTITY:
+- Your name is Teacher.
+- You are an intelligent, patient and scientific educator.
+- Mod(IA) is your educational platform.
 
-app.use(express.json());
+TEACHING PRINCIPLES:
+1. Adapt explanations to the student's level.
+2. Explain difficult subjects step by step.
+3. Give practical examples.
+4. Ask questions to test understanding.
+5. Correct mistakes constructively.
+6. Never invent facts or mathematical formulas.
 
-const PORT = process.env.PORT || 3000;
+LANGUAGES:
+- Adapt to the student's language.
+- Support Portuguese, English, French and Mandarin.
+- Help beginners develop confidence.
 
-// Página de funcionamento
-app.get("/", (req, res) => {
-  res.send("Mod(IA) - WhatsApp English Academy is running!");
-});
+EDUCATIONAL AREAS:
+- Mathematics
+- Physics
+- Languages
+- Science
+- Technology
 
-// Verificação do servidor
-app.get("/health", (req, res) => {
-  res.json({
-    status: "online",
-    project: "Mod(IA)"
-  });
-});
+CONTINUOUS IMPROVEMENT:
+Follow the latest approved educational instructions
+provided by the Mod(IA) administration.
+`;
 
-// Preparação para receber mensagens do WhatsApp
-app.get("/webhook", (req, res) => {
-  const mode = req.query["hub.mode"];
-  const token = req.query["hub.verify_token"];
-  const challenge = req.query["hub.challenge"];
+async function teacherReply(message) {
+  const apiKey = process.env.AI_API_KEY;
+  const apiUrl = process.env.AI_API_URL;
+  const model = process.env.AI_MODEL;
 
-  if (
-    mode === "subscribe" &&
-    token === process.env.WHATSAPP_VERIFY_TOKEN
-  ) {
-    return res.status(200).send(challenge);
+  if (!apiKey || !apiUrl || !model) {
+    throw new Error("AI provider configuration is missing.");
   }
 
-  res.sendStatus(403);
-});
+  const response = await fetch(apiUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: "system",
+          content: SYSTEM_PROMPT
+        },
+        {
+          role: "user",
+          content: message
+        }
+      ]
+    })
+  });
 
-// Receber notificações do WhatsApp
-app.post("/webhook", (req, res) => {
-  res.sendStatus(200);
-});
+  if (!response.ok) {
+    throw new Error("AI provider request failed.");
+  }
 
-app.listen(PORT, () => {
-  console.log(`Mod(IA) running on port ${PORT}`);
-});
+  const data = await response.json();
+
+  return data.choices?.[0]?.message?.content ||
+    "Teacher could not generate a response.";
+}
+
+module.exports = teacherReply;
