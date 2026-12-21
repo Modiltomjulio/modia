@@ -45,9 +45,11 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Página inicial
+// Página inicial - Interface do Mod(IA)
+app.use(express.static("public"));
+
 app.get("/", (req, res) => {
-  res.send("Mod(IA) - WhatsApp English Academy is running!");
+  res.sendFile(__dirname + "/public/index.html");
 });
 
 // Estado do servidor
