@@ -8,18 +8,12 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN;
 
-const WHATSAPP_VERIFY_TOKEN =
-  process.env.WHATSAPP_VERIFY_TOKEN;
-
-const WHATSAPP_ACCESS_TOKEN =
-  process.env.WHATSAPP_ACCESS_TOKEN;
-
-const WHATSAPP_PHONE_NUMBER_ID =
-  process.env.WHATSAPP_PHONE_NUMBER_ID;
+const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
+const WHATSAPP_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
 
 const META_APP_SECRET = process.env.META_APP_SECRET;
 
-// Capturar o corpo original para verificar a assinatura da Meta
 app.use(express.json({
   limit: "20kb",
   verify: (req, res, buffer) => {
@@ -27,17 +21,30 @@ app.use(express.json({
   }
 }));
 
-// Estado do sistema
 const SYSTEM = {
   name: "Mod(IA)",
   teacher: "Teacher",
-  version: "2.1.0",
+  version: "2.2.0",
   freeMessages: 10,
   accessDays: 30,
-  toleranceDays: 7
+  toleranceDays: 7,
+  historyLimit: 12
 };
 
-// Verificação segura de tokens
+// Níveis permitidos
+const VALID_LEVELS = [
+  "beginner",
+  "intermediate",
+  "advanced"
+];
+
+// Histórico e perfil dos alunos
+// Nota: armazenamento temporário em memória.
+const students = new Map();
+
+// Proteção contra mensagens duplicadas da Meta
+const processedMessages = new Set();
+
 function safeCompare(a, b) {
   if (!a || !b) return false;
 
@@ -50,7 +57,6 @@ function safeCompare(a, b) {
   );
 }
 
-// Verificação do administrador
 function requireAdmin(req, res, next) {
   const token = req.headers["x-admin-token"];
 
@@ -63,18 +69,12 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Verificação da assinatura dos Webhooks da Meta
 function verifyMetaSignature(req) {
-  if (!META_APP_SECRET) {
-    console.error("META_APP_SECRET is not configured.");
-    return false;
-  }
+  if (!META_APP_SECRET) return false;
 
   const signature = req.headers["x-hub-signature-256"];
 
-  if (!signature || !req.rawBody) {
-    return false;
-  }
+  if (!signature || !req.rawBody) return false;
 
   const expected =
     "sha256=" +
@@ -84,6 +84,109 @@ function verifyMetaSignature(req) {
       .digest("hex");
 
   return safeCompare(signature, expected);
+}
+
+// Obter ou criar aluno
+function getStudent(studentId, level) {
+  let id = studentId;
+
+  if (
+    typeof id !== "string" ||
+    !/^[a-zA-Z0-9_-]{8,100}$/.test(id)
+  ) {
+    id = crypto.randomUUID();
+  }
+
+  let student = students.get(id);
+
+  if (!student) {
+    student = {
+      level: "beginner",
+      history: [],
+      createdAt: new Date().toISOString()
+    };
+  }
+
+  if (VALID_LEVELS.includes(level)) {
+    student.level = level;
+  }
+
+  students.set(id, student);
+
+  return { id, student };
+}
+
+// Preparar contexto para o Teacher
+function buildTeacherContext(student, message) {
+  const levels = {
+    beginner: "Beginner (A1-A2)",
+    intermediate: "Intermediate (B1-B2)",
+    advanced: "Advanced (C1-C2)"
+  };
+
+  const history = student.history
+    .slice(-SYSTEM.historyLimit)
+    .map(item => {
+      const role = item.role === "assistant"
+        ? "Teacher"
+        : "Student";
+
+      return `${role}: ${item.content}`;
+    })
+    .join("\n");
+
+  return `
+[STUDENT PROFILE]
+English level: ${levels[student.level]}
+
+[TEACHING INSTRUCTIONS]
+Continue the existing conversation naturally.
+Adapt vocabulary, grammar and explanations to the student's level.
+Remember the previous conversation.
+Do not ask the student to choose their level again.
+Keep responses short, clear and easy to understand.
+Correct important English mistakes constructively.
+
+[PREVIOUS CONVERSATION]
+${history || "This is the beginning of the conversation."}
+
+[CURRENT STUDENT MESSAGE]
+${message}
+
+Respond directly to the current student message.
+`.trim();
+}
+
+// Processar conversa
+async function handleStudentMessage(studentId, level, message) {
+  const { id, student } = getStudent(studentId, level);
+
+  const context = buildTeacherContext(student, message);
+
+  const reply = await teacherReply(context);
+
+  student.history.push({
+    role: "user",
+    content: message
+  });
+
+  student.history.push({
+    role: "assistant",
+    content: String(reply)
+  });
+
+  // Manter apenas as últimas mensagens
+  student.history = student.history.slice(
+    -SYSTEM.historyLimit
+  );
+
+  students.set(id, student);
+
+  return {
+    id,
+    level: student.level,
+    reply
+  };
 }
 
 // Página inicial
@@ -116,7 +219,7 @@ app.get("/system", (req, res) => {
 // Conversa com o Teacher
 app.post("/chat", async (req, res) => {
   try {
-    const { message } = req.body;
+    const { message, studentId, level } = req.body;
 
     if (
       typeof message !== "string" ||
@@ -133,12 +236,18 @@ app.post("/chat", async (req, res) => {
       });
     }
 
-    const reply = await teacherReply(message.trim());
+    const result = await handleStudentMessage(
+      studentId,
+      level,
+      message.trim()
+    );
 
     res.json({
       project: SYSTEM.name,
       teacher: SYSTEM.teacher,
-      reply
+      studentId: result.id,
+      level: result.level,
+      reply: result.reply
     });
 
   } catch (error) {
@@ -150,10 +259,7 @@ app.post("/chat", async (req, res) => {
   }
 });
 
-// ========================================
-// WHATSAPP WEBHOOK - VERIFICAÇÃO DA META
-// ========================================
-
+// WhatsApp: verificação da Meta
 app.get("/webhook", (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
@@ -161,23 +267,17 @@ app.get("/webhook", (req, res) => {
 
   if (
     mode === "subscribe" &&
-    safeCompare(token, WHATSAPP_VERIFY_TOKEN) &&
-    WHATSAPP_VERIFY_TOKEN
+    WHATSAPP_VERIFY_TOKEN &&
+    safeCompare(token, WHATSAPP_VERIFY_TOKEN)
   ) {
     console.log("WhatsApp webhook verified.");
-
     return res.status(200).send(challenge);
   }
-
-  console.log("WhatsApp webhook verification failed.");
 
   return res.sendStatus(403);
 });
 
-// ========================================
-// ENVIAR RESPOSTA PELO WHATSAPP
-// ========================================
-
+// Enviar resposta pelo WhatsApp
 async function sendWhatsAppMessage(to, message) {
   if (
     !WHATSAPP_ACCESS_TOKEN ||
@@ -217,19 +317,13 @@ async function sendWhatsAppMessage(to, message) {
   return result;
 }
 
-// ========================================
-// PROCESSAR MENSAGENS RECEBIDAS
-// ========================================
-
+// Processar mensagens recebidas do WhatsApp
 async function processWhatsAppWebhook(body) {
-  const entries = body.entry || [];
-
-  for (const entry of entries) {
+  for (const entry of body.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
-      const messages = value.messages || [];
 
-      for (const message of messages) {
+      for (const message of value.messages || []) {
         if (
           message.type !== "text" ||
           !message.from ||
@@ -238,43 +332,45 @@ async function processWhatsAppWebhook(body) {
           continue;
         }
 
-        try {
-          console.log(
-            "WhatsApp message received:",
-            message.id
-          );
+        // Evitar processar a mesma mensagem duas vezes
+        if (processedMessages.has(message.id)) {
+          continue;
+        }
 
-          const reply = await teacherReply(
+        processedMessages.add(message.id);
+
+        if (processedMessages.size > 5000) {
+          const oldest = processedMessages.values().next().value;
+          processedMessages.delete(oldest);
+        }
+
+        try {
+          const studentId = "wa_" + message.from;
+
+          const result = await handleStudentMessage(
+            studentId,
+            null,
             message.text.body.trim()
           );
 
           await sendWhatsAppMessage(
             message.from,
-            reply
+            result.reply
           );
 
-          console.log(
-            "Teacher reply sent to WhatsApp."
-          );
+          console.log("WhatsApp reply sent.");
 
         } catch (error) {
-          console.error(
-            "WhatsApp processing error:",
-            error
-          );
+          console.error("WhatsApp processing error:", error);
         }
       }
     }
   }
 }
 
-// ========================================
-// WHATSAPP WEBHOOK - RECEBER MENSAGENS
-// ========================================
-
+// Receber mensagens do WhatsApp
 app.post("/webhook", (req, res) => {
   if (!verifyMetaSignature(req)) {
-    console.error("Invalid Meta webhook signature.");
     return res.sendStatus(401);
   }
 
@@ -282,10 +378,8 @@ app.post("/webhook", (req, res) => {
     return res.sendStatus(404);
   }
 
-  // Confirmar imediatamente a receção à Meta
   res.sendStatus(200);
 
-  // Processar mensagens sem atrasar a confirmação
   setImmediate(() => {
     processWhatsAppWebhook(req.body).catch(error => {
       console.error("Webhook processing error:", error);
@@ -293,7 +387,7 @@ app.post("/webhook", (req, res) => {
   });
 });
 
-// Área privada do administrador
+// Administração
 app.get("/admin/status", requireAdmin, (req, res) => {
   res.json({
     project: SYSTEM.name,
@@ -307,12 +401,13 @@ app.get("/admin/status", requireAdmin, (req, res) => {
       "System Updates",
       "AI Models",
       "Reports",
-      "WhatsApp Integration"
+      "WhatsApp Integration",
+      "Student History",
+      "English Levels"
     ]
   });
 });
 
-// Configurações administrativas
 app.get("/admin/config", requireAdmin, (req, res) => {
   res.json(SYSTEM);
 });
@@ -339,3 +434,4 @@ app.listen(PORT, () => {
     `Mod(IA) version ${SYSTEM.version} running on port ${PORT}`
   );
 });
+
