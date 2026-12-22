@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="pt">
 <head>
@@ -42,7 +43,28 @@ main {
 
 #welcome {
   text-align: center;
-  margin-top: 25vh;
+  margin-top: 15vh;
+}
+
+#levelBox {
+  margin: 25px auto;
+  max-width: 350px;
+  text-align: left;
+}
+
+#levelBox label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: bold;
+}
+
+#level {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #ccc;
+  border-radius: 10px;
+  background: white;
+  font-size: 15px;
 }
 
 #messages {
@@ -56,6 +78,7 @@ main {
   max-width: 85%;
   line-height: 1.5;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .user {
@@ -87,6 +110,7 @@ form {
 
 input {
   flex: 1;
+  min-width: 0;
   padding: 14px;
   border: 1px solid #ccc;
   border-radius: 25px;
@@ -102,8 +126,19 @@ button {
   width: 48px;
   height: 48px;
   font-size: 20px;
+  cursor: pointer;
 }
 
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.small {
+  color: #666;
+  font-size: 13px;
+  text-align: center;
+}
 </style>
 </head>
 
@@ -118,25 +153,51 @@ button {
 </header>
 
 <main>
-  <section id="welcome">
-    <h2>Olá! Sou o Mod(IA).</h2>
-    <p>Como posso ajudar-te hoje?</p>
-  </section>
 
-  <div id="messages"></div>
+<section id="welcome">
+
+  <h2>Olá! Sou o Mod(IA).</h2>
+
+  <p>Vamos aprender inglês juntos!</p>
+
+  <div id="levelBox">
+
+    <label for="level">Escolhe o teu nível de inglês:</label>
+
+    <select id="level">
+      <option value="beginner">Beginner - Iniciante</option>
+      <option value="intermediate">Intermediate - Intermédio</option>
+      <option value="advanced">Advanced - Avançado</option>
+    </select>
+
+  </div>
+
+  <p class="small">
+    O teu nível será guardado automaticamente.
+  </p>
+
+</section>
+
+<div id="messages"></div>
+
 </main>
 
 <footer>
-  <form id="chatForm">
-    <input
-      id="messageInput"
-      type="text"
-      placeholder="Pergunta alguma coisa..."
-      autocomplete="off"
-      required
-    >
-    <button type="submit">➤</button>
-  </form>
+
+<form id="chatForm">
+
+  <input
+    id="messageInput"
+    type="text"
+    placeholder="Escreve a tua mensagem..."
+    autocomplete="off"
+    required
+  >
+
+  <button id="sendButton" type="submit">➤</button>
+
+</form>
+
 </footer>
 
 <script>
@@ -144,44 +205,140 @@ const form = document.getElementById("chatForm");
 const input = document.getElementById("messageInput");
 const messages = document.getElementById("messages");
 const welcome = document.getElementById("welcome");
+const levelSelect = document.getElementById("level");
+const sendButton = document.getElementById("sendButton");
+
+// Identificação do aluno
+function getStudentId() {
+  try {
+    let id = localStorage.getItem("modia_student_id");
+
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem("modia_student_id", id);
+    }
+
+    return id;
+
+  } catch (error) {
+    return "student_" + crypto.randomUUID();
+  }
+}
+
+const studentId = getStudentId();
+
+// Recuperar nível escolhido
+try {
+  const savedLevel = localStorage.getItem("modia_level");
+
+  if (
+    ["beginner", "intermediate", "advanced"].includes(savedLevel)
+  ) {
+    levelSelect.value = savedLevel;
+  }
+} catch (error) {
+  console.log("Could not retrieve saved level.");
+}
+
+// Guardar alterações do nível
+levelSelect.addEventListener("change", () => {
+  try {
+    localStorage.setItem("modia_level", levelSelect.value);
+  } catch (error) {
+    console.log("Could not save level.");
+  }
+});
 
 function addMessage(text, type) {
   const div = document.createElement("div");
+
   div.className = "message " + type;
   div.textContent = text;
+
   messages.appendChild(div);
+
   window.scrollTo(0, document.body.scrollHeight);
+
+  return div;
 }
 
+// Enviar mensagem
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
 
   const message = input.value.trim();
-  if (!message) return;
+
+  if (!message || sendButton.disabled) return;
 
   welcome.style.display = "none";
+
   addMessage(message, "user");
+
   input.value = "";
 
-  const loading = document.createElement("div");
-  loading.className = "message teacher";
-  loading.textContent = "Teacher está a pensar...";
-  messages.appendChild(loading);
+  const loading = addMessage(
+    "Teacher está a pensar...",
+    "teacher"
+  );
+
+  sendButton.disabled = true;
+  input.disabled = true;
 
   try {
     const response = await fetch("/chat", {
       method: "POST",
+
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ message })
+
+      body: JSON.stringify({
+        message,
+        studentId,
+        level: levelSelect.value
+      })
     });
 
     const data = await response.json();
-    loading.textContent = data.reply || data.error || "Não foi possível obter resposta.";
+
+    if (!response.ok) {
+      throw new Error(data.error || "Request failed.");
+    }
+
+    // Atualizar identificador e nível recebidos do servidor
+    if (data.studentId) {
+      try {
+        localStorage.setItem(
+          "modia_student_id",
+          data.studentId
+        );
+      } catch (error) {}
+    }
+
+    if (data.level) {
+      levelSelect.value = data.level;
+
+      try {
+        localStorage.setItem("modia_level", data.level);
+      } catch (error) {}
+    }
+
+    loading.textContent =
+      data.reply || "Não foi possível obter resposta.";
 
   } catch (error) {
-    loading.textContent = "Não foi possível contactar o servidor.";
+
+    console.error("Chat error:", error);
+
+    loading.textContent =
+      "Não foi possível contactar o Teacher. Tenta novamente.";
+
+  } finally {
+
+    sendButton.disabled = false;
+    input.disabled = false;
+    input.focus();
+
   }
 });
 </script>
