@@ -85,6 +85,33 @@ async function initializeDatabase() {
       result JSONB NOT NULL DEFAULT '{}'::jsonb,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
+
+    -- INTELLIGENT STUDENT MEMORY
+
+    CREATE TABLE IF NOT EXISTS student_memory (
+      id BIGSERIAL PRIMARY KEY,
+
+      student_id VARCHAR(100) NOT NULL
+        REFERENCES students(id) ON DELETE CASCADE,
+
+      category VARCHAR(50) NOT NULL,
+
+      memory_key VARCHAR(100) NOT NULL,
+
+      memory_value TEXT NOT NULL,
+
+      confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+
+      UNIQUE(student_id, memory_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_student_memory
+    ON student_memory(student_id, category);
+
   `);
 
   console.log("Mod(IA) database tables ready.");
