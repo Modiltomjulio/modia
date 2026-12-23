@@ -2,6 +2,7 @@
 const express = require("express");
 const crypto = require("crypto");
 const teacherReply = require("./teacher");
+const db = require("./db");
 
 const app = express();
 
@@ -24,26 +25,18 @@ app.use(express.json({
 const SYSTEM = {
   name: "Mod(IA)",
   teacher: "Teacher",
-  version: "2.2.0",
+  version: "2.3.0",
   freeMessages: 10,
   accessDays: 30,
   toleranceDays: 7,
   historyLimit: 12
 };
 
-// Níveis permitidos
 const VALID_LEVELS = [
   "beginner",
   "intermediate",
   "advanced"
 ];
-
-// Histórico e perfil dos alunos
-// Nota: armazenamento temporário em memória.
-const students = new Map();
-
-// Proteção contra mensagens duplicadas da Meta
-const processedMessages = new Set();
 
 function safeCompare(a, b) {
   if (!a || !b) return false;
@@ -86,8 +79,8 @@ function verifyMetaSignature(req) {
   return safeCompare(signature, expected);
 }
 
-// Obter ou criar aluno
-function getStudent(studentId, level) {
+// Obter ou criar aluno no PostgreSQL
+async function getStudent(studentId, level) {
   let id = studentId;
 
   if (
@@ -97,23 +90,52 @@ function getStudent(studentId, level) {
     id = crypto.randomUUID();
   }
 
-  let student = students.get(id);
+  const validLevel = VALID_LEVELS.includes(level);
 
-  if (!student) {
-    student = {
-      level: "beginner",
-      history: [],
-      createdAt: new Date().toISOString()
-    };
-  }
+  await db.query(
+    `INSERT INTO students (id, level)
+     VALUES ($1, $2)
+     ON CONFLICT (id)
+     DO UPDATE SET
+       level = CASE
+         WHEN $3 THEN EXCLUDED.level
+         ELSE students.level
+       END,
+       updated_at = NOW()`,
+    [
+      id,
+      validLevel ? level : "beginner",
+      validLevel
+    ]
+  );
 
-  if (VALID_LEVELS.includes(level)) {
-    student.level = level;
-  }
+  const studentResult = await db.query(
+    `SELECT id, level, created_at
+     FROM students
+     WHERE id = $1`,
+    [id]
+  );
 
-  students.set(id, student);
+  const historyResult = await db.query(
+    `SELECT role, content
+     FROM (
+       SELECT id, role, content
+       FROM student_history
+       WHERE student_id = $1
+       ORDER BY id DESC
+       LIMIT $2
+     ) recent
+     ORDER BY id ASC`,
+    [id, SYSTEM.historyLimit]
+  );
 
-  return { id, student };
+  return {
+    id,
+    student: {
+      level: studentResult.rows[0].level,
+      history: historyResult.rows
+    }
+  };
 }
 
 // Preparar contexto para o Teacher
@@ -125,7 +147,6 @@ function buildTeacherContext(student, message) {
   };
 
   const history = student.history
-    .slice(-SYSTEM.historyLimit)
     .map(item => {
       const role = item.role === "assistant"
         ? "Teacher"
@@ -157,30 +178,57 @@ Respond directly to the current student message.
 `.trim();
 }
 
-// Processar conversa
+// Processar conversa e guardar permanentemente
 async function handleStudentMessage(studentId, level, message) {
-  const { id, student } = getStudent(studentId, level);
+  const { id, student } = await getStudent(studentId, level);
 
   const context = buildTeacherContext(student, message);
 
   const reply = await teacherReply(context);
 
-  student.history.push({
-    role: "user",
-    content: message
-  });
+  const client = await db.pool.connect();
 
-  student.history.push({
-    role: "assistant",
-    content: String(reply)
-  });
+  try {
+    await client.query("BEGIN");
 
-  // Manter apenas as últimas mensagens
-  student.history = student.history.slice(
-    -SYSTEM.historyLimit
-  );
+    await client.query(
+      `INSERT INTO student_history
+       (student_id, role, content)
+       VALUES
+       ($1, 'user', $2),
+       ($1, 'assistant', $3)`,
+      [id, message, String(reply)]
+    );
 
-  students.set(id, student);
+    await client.query(
+      `DELETE FROM student_history
+       WHERE student_id = $1
+       AND id NOT IN (
+         SELECT id
+         FROM student_history
+         WHERE student_id = $1
+         ORDER BY id DESC
+         LIMIT $2
+       )`,
+      [id, SYSTEM.historyLimit]
+    );
+
+    await client.query(
+      `UPDATE students
+       SET updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+
+    await client.query("COMMIT");
+
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+
+  } finally {
+    client.release();
+  }
 
   return {
     id,
@@ -327,24 +375,27 @@ async function processWhatsAppWebhook(body) {
         if (
           message.type !== "text" ||
           !message.from ||
-          !message.text?.body
+          !message.text?.body ||
+          !message.id
         ) {
           continue;
         }
 
-        // Evitar processar a mesma mensagem duas vezes
-        if (processedMessages.has(message.id)) {
-          continue;
-        }
-
-        processedMessages.add(message.id);
-
-        if (processedMessages.size > 5000) {
-          const oldest = processedMessages.values().next().value;
-          processedMessages.delete(oldest);
-        }
-
         try {
+          // Registo permanente para evitar duplicações
+          const saved = await db.query(
+            `INSERT INTO processed_whatsapp_messages
+             (message_id)
+             VALUES ($1)
+             ON CONFLICT (message_id) DO NOTHING
+             RETURNING message_id`,
+            [message.id]
+          );
+
+          if (saved.rowCount === 0) {
+            continue;
+          }
+
           const studentId = "wa_" + message.from;
 
           const result = await handleStudentMessage(
@@ -428,10 +479,26 @@ app.use((error, req, res, next) => {
   });
 });
 
-// Iniciar servidor
-app.listen(PORT, () => {
-  console.log(
-    `Mod(IA) version ${SYSTEM.version} running on port ${PORT}`
-  );
-});
+// Iniciar servidor depois de preparar a base de dados
+async function startServer() {
+  try {
+    await db.testConnection();
+    await db.initializeDatabase();
 
+    app.listen(PORT, () => {
+      console.log(
+        `Mod(IA) version ${SYSTEM.version} running on port ${PORT}`
+      );
+    });
+
+  } catch (error) {
+    console.error(
+      "Could not initialize Mod(IA) database:",
+      error.message
+    );
+
+    process.exit(1);
+  }
+}
+
+startServer();
