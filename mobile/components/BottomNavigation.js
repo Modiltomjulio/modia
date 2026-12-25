@@ -11,6 +11,7 @@ const tabs = [
   { id: "home", label: "Início", icon: "⌂" },
   { id: "courses", label: "Cursos", icon: "▣" },
   { id: "lessons", label: "Aulas", icon: "▤" },
+  { id: "teacher", label: "Teacher", icon: "✦" },
   { id: "progress", label: "Progresso", icon: "↗" },
   { id: "profile", label: "Perfil", icon: "●" }
 ];
@@ -61,7 +62,7 @@ const styles = StyleSheet.create({
     color: "#94A3B8"
   },
   label: {
-    fontSize: 10,
+    fontSize: 9,
     color: "#64748B",
     marginTop: 5
   },
