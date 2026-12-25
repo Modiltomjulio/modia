@@ -1,0 +1,13 @@
+
+{
+  "expo": {
+    "name": "Mod(IA) Academy",
+    "slug": "modia-academy",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.modiltomjulio.modiaacademy"
+    }
+  }
+}
