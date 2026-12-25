@@ -1,4 +1,3 @@
-
 {
   "expo": {
     "name": "Mod(IA) Academy",
@@ -8,6 +7,11 @@
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.modiltomjulio.modiaacademy"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "48fb2f88-51e3-4ca7-ac56-33841a08a536"
+      }
     }
   }
 }
